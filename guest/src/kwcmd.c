@@ -189,6 +189,7 @@ static int do_sync(int n, char **names)
 }
 
 static int s = -1;
+static int input_fd = 0;
 static unsigned char out[HDR + IN_MAX];		/* the frame being sent */
 static size_t olen, ooff;
 static unsigned char in[2 * (HDR + MAX_PAYLOAD)];	/* socket bytes not yet handled */
@@ -341,6 +342,8 @@ static void handle_input(void)
 		case T_EXIT:
 			if (len >= 2 && f[HDR] == 1)
 				die_by(f + HDR + 2, len - 2);
+			if (input_fd != 0)
+				close(input_fd);
 			_exit(len >= 2 ? f[HDR + 1] : 0);
 		case T_ERROR:
 			die(127, "%.*s", (int)len, f + HDR);
@@ -361,6 +364,18 @@ static int run(int argc, char **argv)
 	unsigned int ttys = 0;
 	int fd;
 	size_t cwdlen;
+
+	/*
+	 * insmod streams the guest module file through the existing
+	 * host-command stdin protocol. Other commands use fd 0.
+	 */
+	if (!strcmp(name, "insmod")) {
+		if (argc != 2)
+			die(2, "usage: insmod MODULE.wasm");
+		input_fd = open(argv[1], O_RDONLY | O_CLOEXEC);
+		if (input_fd < 0)
+			die(1, "open %s: %s", argv[1], strerror(errno));
+	}
 
 	fd = socket(AF_VSOCK, SOCK_STREAM | SOCK_CLOEXEC, 0);
 	/* Above 0-2, also where the caller closed one of them. */
@@ -414,7 +429,7 @@ static int run(int argc, char **argv)
 			queue(T_EOF, 0);
 		}
 		p[0] = (struct pollfd){ .fd = s, .events = POLLIN | (olen ? POLLOUT : 0) };
-		p[1] = (struct pollfd){ .fd = want_stdin && !in_eof && !olen ? 0 : -1, .events = POLLIN };
+		p[1] = (struct pollfd){ .fd = want_stdin && !in_eof && !olen ? input_fd : -1, .events = POLLIN };
 		if (poll(p, 2, -1) < 0) {
 			if (errno == EINTR)
 				continue;
@@ -423,12 +438,17 @@ static int run(int argc, char **argv)
 		if (p[0].revents & POLLOUT)
 			flush_out();
 		if (p[1].revents && !olen) {
-			ssize_t n = read(0, out + HDR, IN_MAX);
+			ssize_t n = read(input_fd, out + HDR, IN_MAX);
 
 			if (n > 0) {
 				want_stdin = 0;
 				queue(T_DATA, n);
-			} else if (n == 0 || (errno != EAGAIN && errno != EINTR)) {
+			} else if (n == 0) {
+				in_eof = 1;
+				queue(T_EOF, 0);
+			} else if (errno != EAGAIN && errno != EINTR) {
+				if (input_fd != 0)
+					die(1, "read %s: %s", argv[1], strerror(errno));
 				in_eof = 1;
 				queue(T_EOF, 0);
 			}

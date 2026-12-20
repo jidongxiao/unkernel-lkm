@@ -1,5 +1,5 @@
 import { createKernel } from "/home/xiaoj8/wasm/unkernel/js/node.ts";
-import { WasmModuleManager } from "./wasm_module_manager.mjs";
+import { WasmModuleManager } from "./wasm_module_manager_node.mjs";
 
 let vm;
 let manager;

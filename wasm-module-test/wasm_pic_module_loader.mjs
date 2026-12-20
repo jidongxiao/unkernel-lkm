@@ -1,4 +1,3 @@
-import fs from "node:fs";
 import { readWasmModuleMetadata } from "./wasm_module_metadata.mjs";
 
 function alignUp(value, alignment)
@@ -11,7 +10,7 @@ function isPowerOfTwo(value)
     return value > 0n && (value & (value - 1n)) === 0n;
 }
 
-export function loadPicModule(vm, filename, options = {})
+export function loadPicModule(vm, bytes, options = {})
 {
     const kernel = vm.kernel;
     const kernelExports = kernel.exports;
@@ -26,9 +25,12 @@ export function loadPicModule(vm, filename, options = {})
         throw new Error("Kernel allocation functions are unavailable.");
     }
 
-    const bytes = fs.readFileSync(filename);
+    if (!(bytes instanceof Uint8Array)) {
+        throw new TypeError("Module input must be a Uint8Array.");
+    }
+
     const module = new WebAssembly.Module(bytes);
-    const metadata = readWasmModuleMetadata(filename);
+    const metadata = readWasmModuleMetadata(bytes);
     const moduleImports = WebAssembly.Module.imports(module);
 
     const alignment = metadata.memoryAlignmentBytes;
@@ -487,7 +489,7 @@ export function loadPicModule(vm, filename, options = {})
         return true;
     }
 
-    console.log(`[loader] Module loaded: ${filename}`);
+    console.log("[loader] Module loaded.");
     console.log(`[loader] Memory size: ${metadata.memorySize}`);
     console.log(`[loader] Memory base: ${base}`);
     console.log(`[loader] Table size: ${metadata.tableSize}`);

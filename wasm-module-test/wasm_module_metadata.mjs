@@ -1,5 +1,3 @@
-import fs from "node:fs";
-
 function readULEB128(bytes, state) {
     let result = 0n;
     let shift = 0n;
@@ -11,8 +9,6 @@ function readULEB128(bytes, state) {
 
         const byte = bytes[state.offset++];
 
-        // A uint64 ULEB128 value has at most one payload bit
-        // in its tenth byte.
         if (i === 9 && (byte & 0xfe) !== 0) {
             throw new Error("ULEB128 value exceeds uint64.");
         }
@@ -39,8 +35,11 @@ function readSafeNumber(bytes, state, description) {
     return Number(value);
 }
 
-export function readWasmModuleMetadata(filename) {
-    const bytes = fs.readFileSync(filename);
+export function readWasmModuleMetadata(input) {
+    const bytes = input instanceof Uint8Array
+        ? input
+        : new Uint8Array(input);
+
     const module = new WebAssembly.Module(bytes);
 
     const sections = WebAssembly.Module.customSections(
@@ -105,15 +104,12 @@ export function readWasmModuleMetadata(filename) {
                 );
             }
 
-            // This loader uses memory32 addresses after Binaryen lowering.
             if (memorySize > 0xffffffffn) {
                 throw new Error(
                     "Module memory size exceeds the memory32 address range."
                 );
             }
 
-            // Alignment is represented as 2^exponent.
-            // Exponents above 32 cannot be useful for this loader.
             if (memoryAlignment > 32n) {
                 throw new Error(
                     "Module memory alignment exceeds the supported range."
@@ -133,7 +129,6 @@ export function readWasmModuleMetadata(filename) {
             }
         }
 
-        // Unknown subsections are skipped using their declared size.
         state.offset = subsectionEnd;
     }
 
@@ -151,24 +146,4 @@ export function readWasmModuleMetadata(filename) {
         memoryAlignmentBytes: 1n << memoryAlignment,
         tableAlignmentEntries: 1n << tableAlignment,
     };
-}
-
-// Standalone inspection mode.
-if (process.argv[1] &&
-    process.argv[1].endsWith("wasm_module_metadata.mjs")) {
-    for (const filename of process.argv.slice(2)) {
-        const metadata = readWasmModuleMetadata(filename);
-
-        console.log(`\n${filename}`);
-        console.log({
-            memorySize: metadata.memorySize.toString(),
-            memoryAlignment: metadata.memoryAlignment.toString(),
-            memoryAlignmentBytes:
-                metadata.memoryAlignmentBytes.toString(),
-            tableSize: metadata.tableSize.toString(),
-            tableAlignment: metadata.tableAlignment.toString(),
-            tableAlignmentEntries:
-                metadata.tableAlignmentEntries.toString(),
-        });
-    }
 }

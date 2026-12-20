@@ -38,6 +38,7 @@ import { KW } from "./kw.ts";
 import { showcaseFromUrl, waitPort } from "./launcher.ts";
 import { browserNet, browserNetSpec } from "./net.ts";
 import { openCommand } from "./open.ts";
+import { WasmModuleManager } from "../../wasm-module-test/wasm_module_manager.mjs";
 import { store } from "./prefs.ts";
 import { attachPreview, closePreview, openPreview, previewState, previewSupported, previewUrl } from "./preview.ts";
 import { isRunning, isStopped, ui$ } from "./store.ts";
@@ -59,7 +60,7 @@ import { cameraIn, micIn, soundOut } from "./media.ts";
 import {
 	BootError, ConsoleRouter, KernelInstance, SnapshotCommitError, WorkerKernel, bundledBoot, createKernel,dataDiskInfo, fenceDataDisk, loadKernelModule, openDistroDisk, opfsAvailable, serveWasiPrograms, snapshotDiskMismatch,
 	type BlockDevice, type DataDiskBackend, type DistroDisk, type BootProgress, type DiskSpec, type DiskState, type DownloadProgress, type Kernel, type KernelHandle, type KernelSnapshot, type SnapshotHoldDecision,
-	type CameraColour, type GlStats, type VirglTotals,
+	type CameraColour, type GlStats, type VirglTotals, type HostCommandContext,
 } from "./sdk.ts";
 
 /** The virtio-gpu device's 3D counters (vm.gl.stats.gpu). */
@@ -2100,8 +2101,89 @@ export function start(): void {
 		});
 		for (const name of ["open", "xdg-open"])
 			vm.addCommand(name, openUrl, { timeout: 120000 }).catch((e: Error) => ui.hostLog(`[host] the guest's ${name}: ${e.message}`));
-		checkReady();
+
+		// Dynamic PIC modules use the live kernel memory, available in inline mode.
 		const inst = local();
+		const moduleManager = inst ? new WasmModuleManager(inst) : null;
+		const getModuleManager = () => {
+			if (!moduleManager)
+				throw new Error("module commands require inline kernel mode; reload with ?worker=0");
+			return moduleManager;
+		};
+		const moduleName = (arg: string) => {
+			const base = arg.slice(arg.lastIndexOf("/") + 1);
+			return base.endsWith(".wasm") ? base.slice(0, -5) : base;
+		};
+		const readModuleBytes = async (ctx: HostCommandContext): Promise<Uint8Array> => {
+			const reader = ctx.stdin.getReader();
+			const chunks: Uint8Array[] = [];
+			let total = 0;
+			try {
+				for (;;) {
+					const { done, value } = await reader.read();
+					if (done) break;
+					total += value.byteLength;
+					if (total > 64 * 1024 * 1024)
+						throw new Error("module file exceeds the 64 MiB limit");
+					chunks.push(value);
+				}
+			} finally {
+				reader.releaseLock();
+			}
+			const bytes = new Uint8Array(total);
+			let offset = 0;
+			for (const chunk of chunks) {
+				bytes.set(chunk, offset);
+				offset += chunk.byteLength;
+			}
+			return bytes;
+		};
+
+		const insmod = async (ctx: HostCommandContext) => {
+			if (ctx.args.length !== 1)
+				throw new Error("usage: insmod MODULE.wasm");
+			const name = moduleName(ctx.args[0]!);
+			if (!name) throw new Error("invalid module filename");
+			const bytes = await readModuleBytes(ctx);
+			getModuleManager().insmod(name, bytes);
+			return `Loaded ${name}\n`;
+		};
+		const lsmod = (ctx: HostCommandContext) => {
+			if (ctx.args.length !== 0)
+				throw new Error("usage: lsmod");
+			const modules = getModuleManager().lsmod();
+			if (modules.length === 0) return "No modules loaded\n";
+			const rows = modules.map((m) =>
+				`${m.name}\t${m.initialized ? "Live" : "Not initialized"}\t` +
+				`${m.dependencies.join(",") || "-"}\t${m.dependents.join(",") || "-"}`
+			);
+			return `Module\tState\tDependencies\tDependents\n${rows.join("\n")}\n`;
+		};
+		const rmmod = (ctx: HostCommandContext) => {
+			if (ctx.args.length !== 1)
+				throw new Error("usage: rmmod MODULE");
+			const name = moduleName(ctx.args[0]!);
+			getModuleManager().rmmod(name);
+			return `Unloaded ${name}\n`;
+		};
+
+		const modcall = (ctx: HostCommandContext) => {
+			if (ctx.args.length !== 2)
+				throw new Error("usage: modcall MODULE FUNCTION");
+			const name = moduleName(ctx.args[0]!);
+			const module = getModuleManager().find(name);
+			if (!module)
+				throw new Error(`Module not loaded: ${name}`);
+			const fn = module.exports[ctx.args[1]!];
+			if (typeof fn !== "function")
+				throw new Error(`Function not exported: ${ctx.args[1]}`);
+			return `${String(fn())}\n`;
+		};
+
+		for (const [name, handler] of [["insmod", insmod], ["lsmod", lsmod], ["rmmod", rmmod], ["modcall", modcall]] as const)
+			vm.addCommand(name, handler, { timeout: 120000 }).catch((e: Error) => ui.hostLog(`[host] the guest's ${name}: ${e.message}`));
+
+		checkReady();
 		if (inst) {
 			g.kernel = inst.kernel;
 			KW.kernel = inst.kernel;

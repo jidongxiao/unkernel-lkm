@@ -8,9 +8,13 @@ export class WasmModuleManager {
         this.dependents = new Map();
     }
 
-    insmod(name, filename) {
+    insmod(name, bytes) {
         if (this.modules.has(name)) {
             throw new Error(`Module already loaded: ${name}`);
+        }
+
+        if (!(bytes instanceof Uint8Array)) {
+            throw new TypeError("Module input must be a Uint8Array.");
         }
 
         const usedProviders = new Set();
@@ -94,7 +98,7 @@ export class WasmModuleManager {
 
         const module = loadPicModule(
             this.vm,
-            filename,
+            bytes,
             {
                 resolveFunction,
                 resolveData,

@@ -24,3 +24,8 @@ uint32_t module_get_counter(void)
 {
     return module_counter;
 }
+
+uint32_t module_increment_counter(void)
+{
+    return ++module_counter;
+}

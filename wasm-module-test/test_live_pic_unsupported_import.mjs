@@ -1,5 +1,5 @@
 import { createKernel } from "/home/xiaoj8/wasm/unkernel/js/node.ts";
-import { loadPicModule } from "./wasm_pic_module_loader.mjs";
+import { loadPicModule } from "./wasm_pic_module_loader_node.mjs";
 
 let vm;
 
